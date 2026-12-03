@@ -1,0 +1,1049 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>QR → Штрих-код | Сканер ценников</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Надежный и легкий декодер QR-кодов для canvas / видеопотока -->
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+    <!-- Библиотека генерации линейных штрих-кодов -->
+    <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
+    <!-- Шрифт Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            -webkit-tap-highlight-color: transparent;
+            overscroll-behavior-y: contain;
+        }
+        /* Анимация сканирующей линии */
+        @keyframes scanLine {
+            0%, 100% { top: 12%; opacity: 0.45; }
+            50% { top: 86%; opacity: 1; }
+        }
+        .scanner-laser {
+            position: absolute;
+            left: 8%;
+            right: 8%;
+            height: 2px;
+            background: #38bdf8;
+            box-shadow: 0 0 12px 2px rgba(56, 189, 248, 0.85);
+            animation: scanLine 2.1s infinite ease-in-out;
+            pointer-events: none;
+            z-index: 20;
+        }
+        /* Режим максимальной яркости (белый экран) для кассовых сканеров и ТСД */
+        body.scanner-bright-mode {
+            background-color: #ffffff !important;
+            color: #0f172a !important;
+        }
+        body.scanner-bright-mode #appHeader {
+            opacity: 0.35;
+        }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col justify-between transition-colors duration-200">
+
+    <!-- Верхняя панель -->
+    <header id="appHeader" class="px-4 pt-4 pb-2 flex items-center justify-between max-w-md mx-auto w-full transition-opacity">
+        <div class="flex items-center gap-2.5">
+            <div class="w-9 h-9 rounded-xl bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sky-400">
+                <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/>
+                    <line x1="7" y1="8" x2="7" y2="16"/><line x1="10" y1="8" x2="10" y2="16"/><line x1="14" y1="8" x2="14" y2="16"/><line x1="17" y1="8" x2="17" y2="16"/>
+                </svg>
+            </div>
+            <div>
+                <h1 class="text-base font-bold leading-tight tracking-tight">QR → Штрих-код</h1>
+                <p class="text-[11px] text-slate-400">Сканер ценников для кассы и ТСД</p>
+            </div>
+        </div>
+
+        <button id="toggleSoundBtn" type="button" title="Звук и вибрация" class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-sky-400 active:scale-95 transition">
+            <svg id="soundOnIcon" xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+            </svg>
+            <svg id="soundOffIcon" xmlns="http://www.w3.org/2000/svg" class="w-5 h-5 hidden text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <line x1="23" y1="9" x2="17" y2="15"></line>
+                <line x1="17" y1="9" x2="23" y2="15"></line>
+            </svg>
+        </button>
+    </header>
+
+    <!-- Основной контейнер -->
+    <main class="flex-1 flex flex-col max-w-md mx-auto w-full px-4 py-2 gap-3">
+
+        <!-- Баннер статуса / подсказок -->
+        <div id="statusBanner" class="hidden rounded-xl p-3 text-xs font-medium border flex items-start gap-2.5">
+            <span id="statusIcon" class="mt-0.5 shrink-0">⚠️</span>
+            <span id="statusText" class="leading-relaxed"></span>
+        </div>
+
+        <!-- ЭКРАН 1: КАМЕРА СКАНЕРА -->
+        <section id="scannerSection" class="flex flex-col gap-3">
+            <div class="relative w-full aspect-[4/3] bg-slate-900 rounded-2xl border border-slate-800 overflow-hidden shadow-xl flex items-center justify-center">
+                <!-- Видеопоток с обязательными атрибутами для iOS Safari и Android Chrome -->
+                <video id="cameraVideo" autoplay playsinline muted class="w-full h-full object-cover hidden"></video>
+                <!-- Скрытый canvas для декодирования кадров через jsQR -->
+                <canvas id="decodeCanvas" class="hidden"></canvas>
+
+                <!-- Прицел поверх работающего видео -->
+                <div id="scanOverlay" class="hidden pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <div class="w-52 h-52 border-2 border-sky-400/80 rounded-2xl relative shadow-[0_0_0_9999px_rgba(2,6,23,0.48)]">
+                        <div class="scanner-laser"></div>
+                        <span class="absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-medium bg-slate-950/85 text-sky-300 px-2.5 py-0.5 rounded-full border border-sky-500/30">
+                            Наведите на QR-код ценника
+                        </span>
+                    </div>
+                </div>
+
+                <!-- Стартовый экран / Заглушка камеры до явного нажатия пользователем -->
+                <div id="cameraPlaceholder" class="absolute inset-0 bg-slate-900/95 flex flex-col items-center justify-center p-5 text-center z-30">
+                    <div class="w-12 h-12 rounded-2xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center mb-3">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>
+                        </svg>
+                    </div>
+                    <p id="cameraPlaceholderTitle" class="text-sm font-bold text-white mb-1">Живой сканер камеры</p>
+                    <p id="cameraPlaceholderSub" class="text-xs text-slate-400 mb-4 leading-relaxed">
+                        Нажмите кнопку ниже, чтобы включить камеру и навести на QR-код
+                    </p>
+                    <button id="startCameraBtn" type="button" class="w-full py-3.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 active:scale-[0.98] text-slate-950 font-extrabold text-sm shadow-lg shadow-sky-500/25 transition flex items-center justify-center gap-2">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                            <polygon points="5 3 19 12 5 21 5 3"/>
+                        </svg>
+                        Включить камеру
+                    </button>
+                </div>
+            </div>
+
+            <!-- Панель управления активной камерой -->
+            <div class="grid grid-cols-2 gap-2">
+                <button id="switchCameraBtn" type="button" class="py-3 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-200 flex items-center justify-center gap-2 active:scale-95 transition">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-sky-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M20 11A8.1 8.1 0 0 0 4.5 9M4 5v4h4"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/>
+                    </svg>
+                    <span id="switchCameraText">Сменить камеру</span>
+                </button>
+                <button id="torchBtn" type="button" class="py-3 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-200 flex items-center justify-center gap-2 active:scale-95 transition">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                    </svg>
+                    <span id="torchBtnText">Фонарик</span>
+                </button>
+            </div>
+
+            <!-- Универсальный способ: системная камера / фото (работает без HTTPS, в iframe и на любых iOS/Android) -->
+            <label for="qrFileInput" class="w-full py-3.5 px-4 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-bold text-emerald-300 flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition">
+                <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-emerald-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>
+                </svg>
+                <span>Сфотографировать ценник / Выбрать фото</span>
+                <input id="qrFileInput" type="file" accept="image/*" capture="environment" class="hidden">
+            </label>
+        </section>
+
+        <!-- ЭКРАН 2: РЕЗУЛЬТАТ СО ШТРИХ-КОДОМ -->
+        <section id="resultSection" class="hidden flex-col gap-3">
+            <!-- Контрастная белая карточка со штрих-кодом -->
+            <div id="barcodeCard" class="bg-white text-slate-950 rounded-2xl p-4 sm:p-6 shadow-2xl border-2 border-slate-200 flex flex-col items-center justify-center relative transition-all">
+                <div class="w-full flex items-center justify-between mb-2 gap-2">
+                    <span id="activeFormatBadge" class="text-[11px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">
+                        EAN-13
+                    </span>
+                    <button id="brightModeBtn" type="button" class="text-xs font-bold px-3 py-1.5 rounded-lg bg-amber-100 text-amber-900 hover:bg-amber-200 active:scale-95 transition flex items-center gap-1.5 shrink-0">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                            <circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+                        </svg>
+                        <span id="brightModeText">Белый экран</span>
+                    </button>
+                </div>
+
+                <!-- SVG штрих-кода с обязательными тихими зонами -->
+                <div class="w-full overflow-x-auto flex justify-center items-center py-3 px-2 bg-white rounded-xl">
+                    <svg id="barcodeSvg" class="max-w-full h-auto"></svg>
+                </div>
+
+                <!-- Ошибка генерации -->
+                <p id="barcodeErrorMsg" class="hidden text-xs font-semibold text-red-600 py-6 text-center">
+                    Введите цифры или отсканируйте код
+                </p>
+
+                <!-- Исходное содержимое QR-кода и кнопка переключения режима (только цифры / полный QR) -->
+                <div id="rawQrContainer" class="hidden w-full mt-2 pt-2.5 border-t border-slate-100 flex flex-col gap-1.5">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Считано из QR-кода:</span>
+                        <button id="toggleRawModeBtn" type="button" class="text-[11px] font-semibold text-sky-600 hover:text-sky-700 underline">
+                            Показать полный QR
+                        </button>
+                    </div>
+                    <p id="rawQrText" class="text-xs text-slate-600 font-mono break-all line-clamp-2 text-left"></p>
+                </div>
+            </div>
+
+            <!-- Переключатель стандарта штрих-кода -->
+            <div class="bg-slate-900 p-1.5 rounded-xl border border-slate-800 grid grid-cols-3 gap-1">
+                <button type="button" data-format="AUTO" class="format-btn py-2 rounded-lg text-xs font-bold bg-sky-500 text-slate-950 transition">
+                    Авто
+                </button>
+                <button type="button" data-format="EAN13" class="format-btn py-2 rounded-lg text-xs font-semibold text-slate-300 hover:bg-slate-800 transition">
+                    EAN-13
+                </button>
+                <button type="button" data-format="CODE128" class="format-btn py-2 rounded-lg text-xs font-semibold text-slate-300 hover:bg-slate-800 transition">
+                    Code 128
+                </button>
+            </div>
+        </section>
+
+        <!-- БЛОК РУЧНОГО ВВОДА / РЕДАКТИРОВАНИЯ ЦИФР -->
+        <section class="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 flex flex-col gap-2">
+            <div class="flex items-center justify-between">
+                <label for="barcodeInput" class="text-xs font-semibold text-slate-300">
+                    Цифры штрих-кода (можно править):
+                </label>
+                <span id="digitCountBadge" class="text-[11px] font-mono text-slate-400 bg-slate-800 px-2 py-0.5 rounded-md">
+                    0 симв.
+                </span>
+            </div>
+            <div class="flex gap-2">
+                <input
+                    id="barcodeInput"
+                    type="text"
+                    inputmode="numeric"
+                    autocomplete="off"
+                    placeholder="Например: 8000500365007"
+                    class="flex-1 bg-slate-950 border border-slate-700 focus:border-sky-400 focus:ring-2 focus:ring-sky-400/20 rounded-xl px-3.5 py-2.5 text-base font-mono font-bold text-white placeholder-slate-600 outline-none transition"
+                >
+                <button id="copyCodeBtn" type="button" title="Скопировать код" class="px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 active:scale-95 transition flex items-center justify-center">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                    </svg>
+                </button>
+            </div>
+        </section>
+
+        <!-- ИСТОРИЯ ПОСЛЕДНИХ 5 ОТСКАНИРОВАННЫХ КОДОВ -->
+        <section id="historySection" class="hidden bg-slate-900/60 border border-slate-800/80 rounded-2xl p-3 flex flex-col gap-2">
+            <div class="flex items-center justify-between">
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Недавние коды</span>
+                <button id="clearHistoryBtn" type="button" class="text-[11px] text-slate-500 hover:text-slate-300">Очистить</button>
+            </div>
+            <div id="historyList" class="flex flex-wrap gap-1.5"></div>
+        </section>
+
+    </main>
+
+    <!-- Нижняя кнопка возврата к сканированию -->
+    <footer class="p-4 max-w-md mx-auto w-full">
+        <button id="scanNextBtn" type="button" class="hidden w-full py-4 px-5 rounded-2xl bg-sky-500 hover:bg-sky-400 active:scale-[0.98] text-slate-950 font-extrabold text-base shadow-xl shadow-sky-500/25 flex items-center justify-center gap-2.5 transition">
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/>
+                <circle cx="12" cy="12" r="3"/>
+            </svg>
+            Сканировать следующий
+        </button>
+    </footer>
+
+    <script>
+        /**
+         * Глобальное состояние приложения
+         */
+        const STORAGE_KEY_HISTORY = 'qr_barcode_history_v1';
+
+        const state = {
+            stream: null,
+            isScanning: false,
+            scanRafId: null,
+            lastFrameTime: 0,
+            videoDevices: [],
+            currentDeviceIndex: 0,
+            torchOn: false,
+            soundEnabled: true,
+            selectedFormat: 'AUTO', // 'AUTO' | 'EAN13' | 'CODE128'
+            brightMode: false,
+            lastScannedRaw: '',
+            lastExtractedDigits: '',
+            useRawInBarcode: false,
+            history: []
+        };
+
+        // Ссылки на DOM-элементы
+        const els = {
+            scannerSection: document.getElementById('scannerSection'),
+            resultSection: document.getElementById('resultSection'),
+            cameraVideo: document.getElementById('cameraVideo'),
+            decodeCanvas: document.getElementById('decodeCanvas'),
+            scanOverlay: document.getElementById('scanOverlay'),
+            cameraPlaceholder: document.getElementById('cameraPlaceholder'),
+            cameraPlaceholderTitle: document.getElementById('cameraPlaceholderTitle'),
+            cameraPlaceholderSub: document.getElementById('cameraPlaceholderSub'),
+            startCameraBtn: document.getElementById('startCameraBtn'),
+            switchCameraBtn: document.getElementById('switchCameraBtn'),
+            switchCameraText: document.getElementById('switchCameraText'),
+            torchBtn: document.getElementById('torchBtn'),
+            torchBtnText: document.getElementById('torchBtnText'),
+            qrFileInput: document.getElementById('qrFileInput'),
+            toggleSoundBtn: document.getElementById('toggleSoundBtn'),
+            soundOnIcon: document.getElementById('soundOnIcon'),
+            soundOffIcon: document.getElementById('soundOffIcon'),
+            barcodeSvg: document.getElementById('barcodeSvg'),
+            barcodeErrorMsg: document.getElementById('barcodeErrorMsg'),
+            activeFormatBadge: document.getElementById('activeFormatBadge'),
+            rawQrContainer: document.getElementById('rawQrContainer'),
+            rawQrText: document.getElementById('rawQrText'),
+            toggleRawModeBtn: document.getElementById('toggleRawModeBtn'),
+            barcodeInput: document.getElementById('barcodeInput'),
+            digitCountBadge: document.getElementById('digitCountBadge'),
+            copyCodeBtn: document.getElementById('copyCodeBtn'),
+            scanNextBtn: document.getElementById('scanNextBtn'),
+            brightModeBtn: document.getElementById('brightModeBtn'),
+            brightModeText: document.getElementById('brightModeText'),
+            statusBanner: document.getElementById('statusBanner'),
+            statusIcon: document.getElementById('statusIcon'),
+            statusText: document.getElementById('statusText'),
+            formatBtns: document.querySelectorAll('.format-btn'),
+            historySection: document.getElementById('historySection'),
+            historyList: document.getElementById('historyList'),
+            clearHistoryBtn: document.getElementById('clearHistoryBtn')
+        };
+
+        /**
+         * Показ / скрытие статусного уведомления
+         */
+        function showStatus(message, type = 'info') {
+            els.statusBanner.classList.remove(
+                'hidden',
+                'bg-amber-500/15', 'border-amber-500/30', 'text-amber-200',
+                'bg-red-500/15', 'border-red-500/30', 'text-red-200',
+                'bg-sky-500/15', 'border-sky-500/30', 'text-sky-200'
+            );
+            if (type === 'warn') {
+                els.statusBanner.classList.add('bg-amber-500/15', 'border-amber-500/30', 'text-amber-200');
+                els.statusIcon.textContent = '⚠️';
+            } else if (type === 'error') {
+                els.statusBanner.classList.add('bg-red-500/15', 'border-red-500/30', 'text-red-200');
+                els.statusIcon.textContent = '❌';
+            } else {
+                els.statusBanner.classList.add('bg-sky-500/15', 'border-sky-500/30', 'text-sky-200');
+                els.statusIcon.textContent = 'ℹ️';
+            }
+            els.statusText.textContent = message;
+        }
+
+        function hideStatus() {
+            els.statusBanner.classList.add('hidden');
+        }
+
+        /**
+         * Проверка безопасности контекста (HTTPS / localhost / iframe) при загрузке
+         */
+        function checkEnvironmentSupport() {
+            const isLocalhost = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+            const isInIframe = window.self !== window.top;
+
+            if (window.location.protocol === 'file:' || (!window.isSecureContext && !isLocalhost)) {
+                els.cameraPlaceholderTitle.textContent = 'Живая камера недоступна без HTTPS';
+                els.cameraPlaceholderSub.textContent = 'Страница открыта локально (file://) или по http://. Браузеры iOS/Android разрешают живой видеопоток только по HTTPS. Используйте зелёную кнопку «Сфотографировать ценник» ниже — она работает без ограничений!';
+                showStatus('Открыто без HTTPS: используйте кнопку «Сфотографировать ценник / Выбрать фото» ниже.', 'warn');
+                return false;
+            }
+
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                els.cameraPlaceholderTitle.textContent = 'Видеопоток не поддерживается';
+                els.cameraPlaceholderSub.textContent = 'Ваш браузер или окно предпросмотра не предоставляет доступ к getUserMedia. Используйте кнопку «Сфотографировать ценник» ниже.';
+                showStatus('Используйте кнопку «Сфотографировать ценник / Выбрать фото» ниже.', 'warn');
+                return false;
+            }
+
+            if (isInIframe) {
+                els.cameraPlaceholderSub.textContent = 'Нажмите «Включить камеру». Если окно предпросмотра заблокирует камеру — воспользуйтесь кнопкой фото ниже.';
+            }
+
+            return true;
+        }
+
+        /**
+         * Обновление списка камер устройства через enumerateDevices
+         */
+        async function refreshVideoDevices() {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+            try {
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                state.videoDevices = devices.filter(d => d.kind === 'videoinput');
+                if (state.videoDevices.length > 1) {
+                    els.switchCameraText.textContent = `Камера (${state.currentDeviceIndex + 1}/${state.videoDevices.length})`;
+                } else {
+                    els.switchCameraText.textContent = 'Сменить камеру';
+                }
+            } catch (e) {
+                console.warn('Ошибка enumerateDevices:', e);
+            }
+        }
+
+        /**
+         * Надежный запуск живой камеры по явному действию пользователя (iOS Safari & Android Chrome)
+         */
+        async function startLiveCamera(specificDeviceId = null) {
+            hideStatus();
+            stopLiveCamera();
+
+            if (!checkEnvironmentSupport()) return;
+
+            els.startCameraBtn.disabled = true;
+            els.startCameraBtn.textContent = 'Запуск камеры...';
+
+            let mediaStream = null;
+
+            try {
+                // 1. Если выбрана конкретная камера по deviceId
+                if (specificDeviceId) {
+                    try {
+                        mediaStream = await navigator.mediaDevices.getUserMedia({
+                            video: { deviceId: { exact: specificDeviceId } },
+                            audio: false
+                        });
+                    } catch (err) {
+                        console.warn('Не удалось открыть камеру по deviceId, пробуем общий режим:', err);
+                    }
+                }
+
+                // 2. Основной запрос для смартфонов: задняя камера { facingMode: { ideal: "environment" } }
+                if (!mediaStream) {
+                    try {
+                        mediaStream = await navigator.mediaDevices.getUserMedia({
+                            video: {
+                                facingMode: { ideal: 'environment' },
+                                width: { ideal: 1280 },
+                                height: { ideal: 720 }
+                            },
+                            audio: false
+                        });
+                    } catch (err) {
+                        // При OverconstrainedError, NotFoundError или ошибке на десктопе — откат на { video: true }
+                        if (err.name === 'OverconstrainedError' || err.name === 'NotFoundError' || err.name === 'ConstraintNotSatisfiedError') {
+                            mediaStream = await navigator.mediaDevices.getUserMedia({
+                                video: true,
+                                audio: false
+                            });
+                        } else {
+                            throw err;
+                        }
+                    }
+                }
+
+                state.stream = mediaStream;
+                const video = els.cameraVideo;
+                video.srcObject = mediaStream;
+                video.setAttribute('playsinline', 'true');
+                video.setAttribute('muted', 'true');
+                video.muted = true;
+
+                // Обязательный явный вызов play() внутри пользовательского события для iOS Safari
+                await video.play();
+
+                els.cameraPlaceholder.classList.add('hidden');
+                video.classList.remove('hidden');
+                els.scanOverlay.classList.remove('hidden');
+
+                state.isScanning = true;
+                state.torchOn = false;
+                els.torchBtnText.textContent = 'Фонарик';
+
+                // После выдачи разрешения браузер раскрывает названия и ID всех камер
+                await refreshVideoDevices();
+                const activeTrack = mediaStream.getVideoTracks()[0];
+                if (activeTrack && state.videoDevices.length > 0) {
+                    const currentId = activeTrack.getSettings().deviceId;
+                    const idx = state.videoDevices.findIndex(d => d.deviceId === currentId);
+                    if (idx !== -1) {
+                        state.currentDeviceIndex = idx;
+                        els.switchCameraText.textContent = `Камера (${idx + 1}/${state.videoDevices.length})`;
+                    }
+                }
+
+                // Запускаем цикл распознавания кадров через jsQR
+                state.scanRafId = requestAnimationFrame(scanVideoLoop);
+
+            } catch (err) {
+                console.error('Ошибка getUserMedia:', err);
+                stopLiveCamera();
+
+                let title = 'Не удалось включить камеру';
+                let msg = 'Нажмите зелёную кнопку «Сфотографировать ценник / Выбрать фото» ниже — это сработает гарантированно.';
+
+                if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+                    title = 'Доступ к камере запрещён';
+                    msg = 'Разрешите доступ к камере в настройках браузера (значок замка в адресной строке) или воспользуйтесь кнопкой фото ниже.';
+                } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+                    title = 'Камера не найдена';
+                    msg = 'На устройстве не обнаружена видеокамера. Вы можете загрузить фото ценника кнопкой ниже.';
+                } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
+                    title = 'Камера занята другим приложением';
+                    msg = 'Закройте другие приложения, использующие камеру, и нажмите «Включить камеру» снова.';
+                }
+
+                els.cameraPlaceholderTitle.textContent = title;
+                els.cameraPlaceholderSub.textContent = msg;
+                showStatus(`${title}. ${msg}`, 'warn');
+            } finally {
+                els.startCameraBtn.disabled = false;
+                els.startCameraBtn.innerHTML = `
+                    <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                        <polygon points="5 3 19 12 5 21 5 3"/>
+                    </svg>
+                    Включить камеру
+                `;
+            }
+        }
+
+        /**
+         * Остановка живой камеры и освобождение аппаратных ресурсов
+         */
+        function stopLiveCamera() {
+            state.isScanning = false;
+            if (state.scanRafId) {
+                cancelAnimationFrame(state.scanRafId);
+                state.scanRafId = null;
+            }
+            if (state.stream) {
+                state.stream.getTracks().forEach(track => {
+                    try { track.stop(); } catch (e) {}
+                });
+                state.stream = null;
+            }
+            if (els.cameraVideo) {
+                els.cameraVideo.pause();
+                els.cameraVideo.srcObject = null;
+                els.cameraVideo.classList.add('hidden');
+            }
+            els.scanOverlay.classList.add('hidden');
+            els.cameraPlaceholder.classList.remove('hidden');
+            state.torchOn = false;
+        }
+
+        /**
+         * Покадровый анализ видеопотока через jsQR
+         */
+        function scanVideoLoop(timestamp) {
+            if (!state.isScanning) return;
+
+            // Сканируем ~12-15 раз в секунду для экономии батареи и высокой отзывчивости
+            if (timestamp - state.lastFrameTime >= 75) {
+                state.lastFrameTime = timestamp;
+                const video = els.cameraVideo;
+
+                if (video.readyState === video.HAVE_ENOUGH_DATA && video.videoWidth > 0 && video.videoHeight > 0) {
+                    const canvas = els.decodeCanvas;
+                    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+                    // Ограничиваем размер кадра до 800px по длинной стороне для мгновенного декодирования
+                    const scale = Math.min(1, 800 / Math.max(video.videoWidth, video.videoHeight));
+                    const w = Math.floor(video.videoWidth * scale);
+                    const h = Math.floor(video.videoHeight * scale);
+
+                    if (canvas.width !== w || canvas.height !== h) {
+                        canvas.width = w;
+                        canvas.height = h;
+                    }
+
+                    ctx.drawImage(video, 0, 0, w, h);
+                    const imageData = ctx.getImageData(0, 0, w, h);
+
+                    if (typeof jsQR === 'function') {
+                        const code = jsQR(imageData.data, w, h, {
+                            inversionAttempts: 'attemptBoth'
+                        });
+
+                        if (code && code.data) {
+                            handleDecodedQR(code.data);
+                            return;
+                        }
+                    }
+                }
+            }
+
+            state.scanRafId = requestAnimationFrame(scanVideoLoop);
+        }
+
+        /**
+         * Переключение между камерами устройства (основная / широкоугольная / фронтальная)
+         */
+        async function switchCamera() {
+            if (state.videoDevices.length <= 1) {
+                await refreshVideoDevices();
+            }
+            if (state.videoDevices.length <= 1) {
+                showStatus('На устройстве найдена только одна камера.', 'info');
+                return;
+            }
+            state.currentDeviceIndex = (state.currentDeviceIndex + 1) % state.videoDevices.length;
+            const nextDevice = state.videoDevices[state.currentDeviceIndex];
+            await startLiveCamera(nextDevice.deviceId);
+        }
+
+        /**
+         * Управление фонариком камеры
+         */
+        async function toggleTorch() {
+            if (!state.stream || !state.isScanning) {
+                showStatus('Сначала включите живую камеру, чтобы использовать фонарик.', 'info');
+                return;
+            }
+            const track = state.stream.getVideoTracks()[0];
+            if (!track) return;
+
+            try {
+                const nextTorch = !state.torchOn;
+                await track.applyConstraints({
+                    advanced: [{ torch: nextTorch }]
+                });
+                state.torchOn = nextTorch;
+                els.torchBtnText.textContent = state.torchOn ? 'Выкл. свет' : 'Фонарик';
+            } catch (e) {
+                showStatus('Фонарик не поддерживается этой камерой или браузером.', 'warn');
+            }
+        }
+
+        /**
+         * Декодирование QR-кода с фотографии / снимка системной камеры (работает везде и без HTTPS)
+         */
+        function handlePhotoUpload(event) {
+            const file = event.target.files && event.target.files[0];
+            if (!file) return;
+
+            hideStatus();
+            stopLiveCamera();
+
+            const reader = new FileReader();
+            reader.onload = function(loadEvent) {
+                const img = new Image();
+                img.onload = function() {
+                    const canvas = els.decodeCanvas;
+                    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+                    // Пробуем декодировать в нескольких масштабах (оригинал + уменьшенный), чтобы поймать даже мелкий QR на ценнике
+                    const scales = [1, 0.65, 0.4];
+                    let foundData = null;
+
+                    for (const factor of scales) {
+                        const maxDim = 1600 * factor;
+                        const ratio = Math.min(1, maxDim / Math.max(img.width, img.height));
+                        const w = Math.max(100, Math.floor(img.width * ratio));
+                        const h = Math.max(100, Math.floor(img.height * ratio));
+
+                        canvas.width = w;
+                        canvas.height = h;
+                        ctx.drawImage(img, 0, 0, w, h);
+
+                        const imageData = ctx.getImageData(0, 0, w, h);
+                        if (typeof jsQR === 'function') {
+                            const code = jsQR(imageData.data, w, h, {
+                                inversionAttempts: 'attemptBoth'
+                            });
+                            if (code && code.data) {
+                                foundData = code.data;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (foundData) {
+                        handleDecodedQR(foundData);
+                    } else {
+                        showStatus('QR-код на фото не найден. Сфотографируйте QR-код на ценнике крупнее и при хорошем освещении.', 'error');
+                    }
+                };
+                img.onerror = function() {
+                    showStatus('Не удалось открыть выбранное изображение.', 'error');
+                };
+                img.src = loadEvent.target.result;
+            };
+            reader.readAsDataURL(file);
+
+            // Сбрасываем input, чтобы можно было повторно выбрать то же фото
+            event.target.value = '';
+        }
+
+        /**
+         * Обработка успешно распознанного QR-кода
+         */
+        function handleDecodedQR(rawText) {
+            triggerScanFeedback();
+            const extractedDigits = extractBarcodeFromQR(rawText);
+
+            state.lastScannedRaw = rawText.trim();
+            state.lastExtractedDigits = extractedDigits;
+            state.useRawInBarcode = false;
+
+            saveToHistory(extractedDigits, state.lastScannedRaw);
+            showResultView(extractedDigits, state.lastScannedRaw);
+        }
+
+        /**
+         * Звуковой сигнал сканера (Web Audio API) + виброотклик
+         */
+        function triggerScanFeedback() {
+            if (navigator.vibrate) {
+                try { navigator.vibrate(75); } catch (e) {}
+            }
+            if (!state.soundEnabled) return;
+
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                const ctx = new AudioCtx();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(1900, ctx.currentTime);
+                gain.gain.setValueAtTime(0.2, ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
+
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+
+                osc.start();
+                osc.stop(ctx.currentTime + 0.13);
+            } catch (e) {}
+        }
+
+        /**
+         * Проверка контрольной суммы EAN-13
+         */
+        function isValidEAN13(code) {
+            if (!/^\d{13}$/.test(code)) return false;
+            let sum = 0;
+            for (let i = 0; i < 12; i++) {
+                const digit = parseInt(code[i], 10);
+                sum += (i % 2 === 0) ? digit : digit * 3;
+            }
+            const checkDigit = (10 - (sum % 10)) % 10;
+            return checkDigit === parseInt(code[12], 10);
+        }
+
+        /**
+         * Умное извлечение цифрового штрих-кода (13 / 12 / 8 цифр) из содержимого QR-кода
+         */
+        function extractBarcodeFromQR(rawText) {
+            const trimmed = (rawText || '').trim();
+            if (!trimmed) return '';
+
+            // 1. Если QR-код состоит только из цифр (например, 8000500365007)
+            if (/^\d+$/.test(trimmed)) {
+                return trimmed;
+            }
+
+            // 2. Ищем последовательности от 8 до 14 цифр (EAN-8, UPC-A, EAN-13, ITF-14)
+            const matches = trimmed.match(/\d{8,14}/g);
+            if (matches && matches.length > 0) {
+                // Приоритет 1: Валидный EAN-13 с правильной контрольной суммой (не начинающийся с 00)
+                const validEan13 = matches.filter(m => m.length === 13 && isValidEAN13(m) && !m.startsWith('00'));
+                if (validEan13.length > 0) return validEan13[0];
+
+                // Приоритет 2: Любые 13 цифр, не начинающиеся с нуля
+                const any13 = matches.filter(m => m.length === 13 && !m.startsWith('0'));
+                if (any13.length > 0) return any13[0];
+
+                // Приоритет 3: Любые 13 цифр
+                const fallback13 = matches.find(m => m.length === 13);
+                if (fallback13) return fallback13;
+
+                // Приоритет 4: 8 или 12 цифр (EAN-8 / UPC-A)
+                const ean8or12 = matches.find(m => (m.length === 8 || m.length === 12) && !m.startsWith('00'));
+                if (ean8or12) return ean8or12;
+
+                // Приоритет 5: Первая найденная группа из 8–14 цифр
+                return matches[0];
+            }
+
+            // 3. Короткие артикулы от 4 цифр
+            const shortDigits = trimmed.match(/\d{4,}/g);
+            if (shortDigits && shortDigits.length > 0) {
+                return shortDigits[0];
+            }
+
+            // 4. Если цифр нет — возвращаем исходную строку (Code 128 поддерживает любые ASCII-символы)
+            return trimmed;
+        }
+
+        /**
+         * Отрисовка линейного штрих-кода с помощью JsBarcode
+         */
+        function renderBarcode(value) {
+            const cleanVal = (value || '').trim();
+            els.digitCountBadge.textContent = `${cleanVal.length} симв.`;
+
+            // Настройка блока исходного QR-кода
+            if (state.lastScannedRaw) {
+                els.rawQrContainer.classList.remove('hidden');
+                els.rawQrText.textContent = state.lastScannedRaw;
+                if (state.lastScannedRaw !== state.lastExtractedDigits) {
+                    els.toggleRawModeBtn.classList.remove('hidden');
+                    els.toggleRawModeBtn.textContent = state.useRawInBarcode
+                        ? `Только цифры (${state.lastExtractedDigits})`
+                        : 'Показать полный QR';
+                } else {
+                    els.toggleRawModeBtn.classList.add('hidden');
+                }
+            } else {
+                els.rawQrContainer.classList.add('hidden');
+            }
+
+            if (!cleanVal) {
+                els.barcodeSvg.classList.add('hidden');
+                els.barcodeErrorMsg.textContent = 'Введите цифры или отсканируйте код';
+                els.barcodeErrorMsg.classList.remove('hidden');
+                els.activeFormatBadge.textContent = 'НЕТ ДАННЫХ';
+                return;
+            }
+
+            els.barcodeSvg.classList.remove('hidden');
+            els.barcodeErrorMsg.classList.add('hidden');
+
+            // Выбор формата: EAN-13 (только для 13 цифр с верной контрольной суммой) или CODE128
+            let targetFormat = 'CODE128';
+            let badgeLabel = 'CODE 128';
+
+            if (state.selectedFormat === 'EAN13') {
+                if (isValidEAN13(cleanVal)) {
+                    targetFormat = 'EAN13';
+                    badgeLabel = 'EAN-13';
+                } else {
+                    targetFormat = 'CODE128';
+                    badgeLabel = 'CODE 128 (Авто-замена: неверный EAN-13)';
+                }
+            } else if (state.selectedFormat === 'AUTO') {
+                if (cleanVal.length === 13 && isValidEAN13(cleanVal)) {
+                    targetFormat = 'EAN13';
+                    badgeLabel = 'EAN-13 (Авто)';
+                } else {
+                    targetFormat = 'CODE128';
+                    badgeLabel = 'CODE 128 (Авто)';
+                }
+            } else {
+                targetFormat = 'CODE128';
+                badgeLabel = 'CODE 128';
+            }
+
+            try {
+                JsBarcode('#barcodeSvg', cleanVal, {
+                    format: targetFormat,
+                    lineColor: '#000000',
+                    background: '#ffffff',
+                    width: cleanVal.length > 16 ? 1.6 : 2.3,
+                    height: 110,
+                    displayValue: true,
+                    font: 'Inter, monospace',
+                    fontOptions: 'bold',
+                    fontSize: 18,
+                    textMargin: 6,
+                    margin: 14 // Тихие зоны по краям для уверенного считывания на кассе
+                });
+                els.activeFormatBadge.textContent = badgeLabel;
+            } catch (err) {
+                // Фолбэк на CODE128 при любых нестандартных символах
+                try {
+                    JsBarcode('#barcodeSvg', cleanVal, {
+                        format: 'CODE128',
+                        lineColor: '#000000',
+                        background: '#ffffff',
+                        width: 1.8,
+                        height: 105,
+                        displayValue: true,
+                        fontSize: 16,
+                        margin: 14
+                    });
+                    els.activeFormatBadge.textContent = 'CODE 128';
+                } catch (fallbackErr) {
+                    els.barcodeSvg.classList.add('hidden');
+                    els.barcodeErrorMsg.textContent = 'Недопустимые символы для штрих-кода';
+                    els.barcodeErrorMsg.classList.remove('hidden');
+                }
+            }
+        }
+
+        /**
+         * Переключение в режим отображения сгенерированного штрих-кода
+         */
+        function showResultView(codeToRender, rawText = null) {
+            stopLiveCamera();
+            if (rawText !== null) {
+                state.lastScannedRaw = rawText;
+            }
+            els.scannerSection.classList.add('hidden');
+            els.resultSection.classList.remove('hidden');
+            els.resultSection.classList.add('flex');
+            els.scanNextBtn.classList.remove('hidden');
+
+            els.barcodeInput.value = codeToRender;
+            renderBarcode(codeToRender);
+        }
+
+        /**
+         * Возврат на экран сканера
+         */
+        function showScannerView() {
+            if (state.brightMode) toggleBrightMode(false);
+            els.resultSection.classList.add('hidden');
+            els.resultSection.classList.remove('flex');
+            els.scanNextBtn.classList.add('hidden');
+            els.scannerSection.classList.remove('hidden');
+            hideStatus();
+        }
+
+        /**
+         * Полноэкранный режим «Белый экран» для максимального контраста при сканировании
+         */
+        function toggleBrightMode(forceState = null) {
+            state.brightMode = forceState !== null ? forceState : !state.brightMode;
+            if (state.brightMode) {
+                document.body.classList.add('scanner-bright-mode');
+                els.brightModeText.textContent = 'Обычный вид';
+                els.brightModeBtn.classList.replace('bg-amber-100', 'bg-slate-900');
+                els.brightModeBtn.classList.replace('text-amber-900', 'text-white');
+            } else {
+                document.body.classList.remove('scanner-bright-mode');
+                els.brightModeText.textContent = 'Белый экран';
+                els.brightModeBtn.classList.replace('bg-slate-900', 'bg-amber-100');
+                els.brightModeBtn.classList.replace('text-white', 'text-amber-900');
+            }
+        }
+
+        /**
+         * Работа с историей последних 5 кодов (localStorage)
+         */
+        function loadHistory() {
+            try {
+                const raw = localStorage.getItem(STORAGE_KEY_HISTORY);
+                state.history = raw ? JSON.parse(raw) : [];
+                if (!Array.isArray(state.history)) state.history = [];
+            } catch (e) {
+                state.history = [];
+            }
+            renderHistory();
+        }
+
+        function saveToHistory(code, rawQr) {
+            if (!code) return;
+            state.history = state.history.filter(item => item.code !== code);
+            state.history.unshift({ code, rawQr: rawQr || code });
+            state.history = state.history.slice(0, 5);
+            try {
+                localStorage.setItem(STORAGE_KEY_HISTORY, JSON.stringify(state.history));
+            } catch (e) {}
+            renderHistory();
+        }
+
+        function renderHistory() {
+            if (!state.history.length) {
+                els.historySection.classList.add('hidden');
+                return;
+            }
+            els.historySection.classList.remove('hidden');
+            els.historyList.innerHTML = '';
+
+            state.history.forEach(item => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-mono font-semibold text-sky-300 active:scale-95 transition';
+                btn.textContent = item.code;
+                btn.addEventListener('click', () => {
+                    state.lastScannedRaw = item.rawQr;
+                    state.lastExtractedDigits = item.code;
+                    state.useRawInBarcode = false;
+                    showResultView(item.code, item.rawQr);
+                });
+                els.historyList.appendChild(btn);
+            });
+        }
+
+        /**
+         * Привязка обработчиков событий
+         */
+        els.startCameraBtn.addEventListener('click', () => startLiveCamera());
+        els.switchCameraBtn.addEventListener('click', switchCamera);
+        els.torchBtn.addEventListener('click', toggleTorch);
+        els.qrFileInput.addEventListener('change', handlePhotoUpload);
+
+        els.scanNextBtn.addEventListener('click', () => {
+            showScannerView();
+            startLiveCamera();
+        });
+
+        els.brightModeBtn.addEventListener('click', () => toggleBrightMode());
+
+        // Переключение между извлеченными цифрами и полным содержимым QR
+        els.toggleRawModeBtn.addEventListener('click', () => {
+            state.useRawInBarcode = !state.useRawInBarcode;
+            const nextValue = state.useRawInBarcode ? state.lastScannedRaw : state.lastExtractedDigits;
+            els.barcodeInput.value = nextValue;
+            renderBarcode(nextValue);
+        });
+
+        // Звук и вибрация
+        els.toggleSoundBtn.addEventListener('click', () => {
+            state.soundEnabled = !state.soundEnabled;
+            els.soundOnIcon.classList.toggle('hidden', !state.soundEnabled);
+            els.soundOffIcon.classList.toggle('hidden', state.soundEnabled);
+            if (state.soundEnabled) triggerScanFeedback();
+        });
+
+        // Выбор формата штрих-кода
+        els.formatBtns.forEach(btn => {
+            btn.addEventListener('click', () => {
+                state.selectedFormat = btn.dataset.format;
+                els.formatBtns.forEach(b => {
+                    b.classList.remove('bg-sky-500', 'text-slate-950', 'font-bold');
+                    b.classList.add('text-slate-300', 'font-semibold');
+                });
+                btn.classList.add('bg-sky-500', 'text-slate-950', 'font-bold');
+                btn.classList.remove('text-slate-300', 'font-semibold');
+                renderBarcode(els.barcodeInput.value);
+            });
+        });
+
+        // Ручное редактирование цифр
+        els.barcodeInput.addEventListener('input', (e) => {
+            const val = e.target.value;
+            if (val.trim().length > 0 && els.resultSection.classList.contains('hidden')) {
+                state.lastScannedRaw = '';
+                showResultView(val, '');
+                return;
+            }
+            renderBarcode(val);
+        });
+
+        // Копирование цифр в буфер обмена
+        els.copyCodeBtn.addEventListener('click', () => {
+            const val = els.barcodeInput.value.trim();
+            if (!val) return;
+            els.barcodeInput.select();
+            try {
+                document.execCommand('copy');
+                showStatus(`Код ${val} скопирован в буфер обмена`, 'info');
+                setTimeout(hideStatus, 2200);
+            } catch (e) {}
+            window.getSelection()?.removeAllRanges();
+        });
+
+        // Очистка истории
+        els.clearHistoryBtn.addEventListener('click', () => {
+            state.history = [];
+            try { localStorage.removeItem(STORAGE_KEY_HISTORY); } catch (e) {}
+            renderHistory();
+        });
+
+        // Инициализация при загрузке страницы
+        window.addEventListener('DOMContentLoaded', () => {
+            loadHistory();
+            checkEnvironmentSupport();
+        });
+    </script>
+</body>
+</html>
